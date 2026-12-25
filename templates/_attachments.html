@@ -1,0 +1,84 @@
+{# Shared upload box, previews and attachment display #}
+
+{% macro attachment_list(files) %}
+    {% if files %}
+    <div class="att-list">
+        {% for f in files %}
+            {% if f.kind == 'image' %}
+                <a class="att-item" href="{{ f.url }}" target="_blank" title="{{ f.name }}"><img src="{{ f.url }}" alt="{{ f.name }}"></a>
+            {% elif f.kind == 'video' %}
+                <div class="att-item"><video src="{{ f.url }}" controls preload="metadata"></video><a href="{{ f.url }}" target="_blank">{{ f.name }}</a></div>
+            {% else %}
+                <a class="att-item att-file" href="{{ f.url }}" target="_blank">📎 {{ f.name }}</a>
+            {% endif %}
+        {% endfor %}
+    </div>
+    {% endif %}
+{% endmacro %}
+
+{% macro upload_field(label) %}
+    <label class="att-label">{{ label }}
+        <input type="file" name="attachments" multiple data-preview
+               accept=".jpg,.jpeg,.png,.gif,.webp,.mp4,.webm,.mov,.pdf,.doc,.docx,.xls,.xlsx,.txt">
+        <small>Up to 5 files, 50 MB in total.</small>
+    </label>
+    <div class="att-list att-preview"></div>
+{% endmacro %}
+
+{% macro preview_assets() %}
+<style>
+    .att-list{ display:flex; flex-wrap:wrap; gap:8px; margin-top:8px; }
+    .att-list:empty{ display:none; }
+    .att-item{ display:flex; flex-direction:column; gap:4px; max-width:160px; font-size:11px; overflow-wrap:anywhere; color:var(--blue-glow); }
+    .att-item img, .att-item video{ width:160px; max-height:120px; object-fit:cover; border:1px solid var(--line); border-radius:var(--radius); }
+    .att-file{ padding:8px 10px; border:1px solid var(--line); border-radius:var(--radius); }
+    .att-label{ display:block; font-size:13px; color:var(--ink-dim); }
+    .att-label input{ display:block; margin:6px 0; max-width:100%; }
+</style>
+<script>
+    function buildAttachments(files) {
+        var list = document.createElement('div');
+        list.className = 'att-list';
+        files.forEach(function (f) {
+            var item = document.createElement(f.kind === 'video' ? 'div' : (f.url ? 'a' : 'div'));
+            item.className = 'att-item' + (f.kind === 'file' ? ' att-file' : '');
+            if (f.url && f.kind !== 'video') { item.href = f.url; item.target = '_blank'; }
+            if (f.kind === 'file') {
+                item.textContent = '📎 ' + f.name;
+            } else {
+                var media = document.createElement(f.kind === 'image' ? 'img' : 'video');
+                media.src = f.src || f.url;
+                if (f.kind === 'video') { media.controls = true; media.preload = 'metadata'; }
+                else { media.alt = f.name; }
+                item.appendChild(media);
+                var caption = document.createElement('span');
+                caption.textContent = f.name;
+                item.appendChild(caption);
+            }
+            list.appendChild(item);
+        });
+        return list;
+    }
+
+    // Preview chosen files before they are sent
+    document.querySelectorAll('input[data-preview]').forEach(function (input) {
+        var box = input.closest('label').nextElementSibling;
+        function show() {
+            box.textContent = '';
+            var files = Array.from(input.files);
+            var total = files.reduce(function (sum, f) { return sum + f.size; }, 0);
+            var problem = files.length > 5 ? 'Choose no more than 5 files.'
+                : total > 50 * 1024 * 1024 ? 'Those files are over 50 MB in total.' : '';
+            input.setCustomValidity(problem);
+            if (problem) { input.reportValidity(); return; }
+            var items = files.map(function (f) {
+                var kind = /^image\//.test(f.type) ? 'image' : /^video\//.test(f.type) ? 'video' : 'file';
+                return { name: f.name, kind: kind, src: kind === 'file' ? '' : URL.createObjectURL(f) };
+            });
+            Array.from(buildAttachments(items).children).forEach(function (el) { box.appendChild(el); });
+        }
+        input.addEventListener('change', show);
+        input.form.addEventListener('reset', function () { box.textContent = ''; });
+    });
+</script>
+{% endmacro %}

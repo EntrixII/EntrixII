@@ -1,4 +1,5 @@
 {% extends 'base.html' %}
+{% from '_attachments.html' import attachment_list, upload_field, preview_assets %}
 
 {% block title %}{{ agent.name }} — Agent Details | Entrix II{% endblock %}
 {% block description %}Admin view of Entrix II agent {{ agent.name }}.{% endblock %}
@@ -96,6 +97,7 @@
                                 <strong>{{ lead.name }}</strong>
                                 {% if lead.company %}<br><small style="color:var(--ink-faint);">{{ lead.company }}</small>{% endif %}
                                 {% if lead.service %}<br><small style="color:var(--ink-dim);">{{ lead.service }}</small>{% endif %}
+                                {{ attachment_list(lead_files.get(lead.id)) }}
                             </td>
                             <td style="padding:12px 8px;">
                                 {% if lead.budget %}<div style="color:var(--ink-faint);font-size:12px;">Budget: {{ lead.budget | naira }}</div>{% endif %}
@@ -159,6 +161,8 @@
 
     </div>
 </section>
+
+{{ preview_assets() }}
 
 <style>
     .detail-grid{ display:grid; grid-template-columns:repeat(auto-fit,minmax(220px,1fr)); gap:20px; margin-top:20px; }

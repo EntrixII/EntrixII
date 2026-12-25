@@ -1,4 +1,5 @@
 {% extends 'base.html' %}
+{% from '_attachments.html' import attachment_list, upload_field, preview_assets %}
 
 {% block title %}Admin Dashboard — Entrix II{% endblock %}
 {% block description %}Entrix II admin dashboard.{% endblock %}
@@ -136,6 +137,7 @@
                                 {% if lead.company %}<br><small style="color:var(--ink-faint);">{{ lead.company }}</small>{% endif %}
                                 {% if lead.service %}<br><small style="color:var(--ink-dim);">{{ lead.service }}</small>{% endif %}
                                 {% if lead.notes %}<br><small style="color:var(--ink-faint);font-family:'Space Mono',monospace;">{{ lead.notes }}</small>{% endif %}
+                                {{ attachment_list(lead_files.get(lead.id)) }}
                             </td>
                             <td style="padding:12px 8px;color:var(--ink-dim);">
                                 {{ lead.agent_name }}<br><small>{{ lead.agent_email }}</small>
@@ -229,6 +231,8 @@
 
     </div>
 </section>
+
+{{ preview_assets() }}
 
 <style>
     @media (max-width: 900px){

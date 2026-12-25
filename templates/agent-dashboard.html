@@ -1,4 +1,5 @@
 {% extends 'base.html' %}
+{% from '_attachments.html' import attachment_list, upload_field, preview_assets %}
 
 {% block title %}Lead Dashboard — Entrix II{% endblock %}
 {% block description %}Entrix II Lead Agent dashboard.{% endblock %}
@@ -81,7 +82,7 @@
             </div>
 
             <form method="POST" action="{{ url_for('agent_add_lead') }}"
-                  style="display:grid;gap:14px;">
+                  enctype="multipart/form-data" style="display:grid;gap:14px;">
 
                 <label>Business / Lead Name *
                     <input type="text" name="name" required style="width:100%;background:var(--panel);border:1px solid var(--line);border-radius:var(--radius);padding:10px 14px;color:var(--ink);font-family:'Inter',sans-serif;">
@@ -113,6 +114,8 @@
                 <label>Notes
                     <textarea name="notes" rows="3" style="width:100%;background:var(--panel);border:1px solid var(--line);border-radius:var(--radius);padding:10px 14px;color:var(--ink);font-family:'Inter',sans-serif;resize:vertical;"></textarea>
                 </label>
+
+                {{ upload_field('Attachments: images, videos or documents (optional)') }}
 
                 <button type="submit" class="btn btn-primary" style="justify-self:flex-start;">Submit Lead</button>
             </form>
@@ -151,6 +154,7 @@
                                 {% if lead.service %}
                                     <br><small style="color:var(--ink-dim);">{{ lead.service }}</small>
                                 {% endif %}
+                                {{ attachment_list(lead_files.get(lead.id)) }}
                             </td>
 
                             <td style="padding:12px 8px;">
@@ -265,6 +269,8 @@
     </div>
 
 </section>
+
+{{ preview_assets() }}
 
 <style>
     @media (max-width: 900px){

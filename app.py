@@ -5,6 +5,7 @@ from flask import (
 import sqlite3
 import hashlib
 import hmac
+import secrets
 from functools import wraps
 from werkzeug.security import generate_password_hash, check_password_hash
 import os
@@ -29,6 +30,72 @@ DATABASE = os.path.join(
     os.path.dirname(os.path.abspath(__file__)),
     "entrix.db"
 )
+
+
+# ============================================================
+# ATTACHMENTS
+# ============================================================
+
+# Kept outside /static so only the admin and the owning agent can open them
+UPLOAD_FOLDER = os.path.join(os.path.dirname(os.path.abspath(__file__)), "uploads")
+MAX_UPLOAD_MB = 50
+MAX_FILES = 5
+FILE_KINDS = {
+    "jpg": "image", "jpeg": "image", "png": "image", "gif": "image", "webp": "image",
+    "mp4": "video", "webm": "video", "mov": "video",
+    "pdf": "file", "doc": "file", "docx": "file",
+    "xls": "file", "xlsx": "file", "txt": "file",
+}
+
+
+def _extension(filename):
+    return filename.rsplit(".", 1)[-1].lower() if "." in filename else ""
+
+
+def get_uploads():
+    """Return (files, error_message) for the submitted 'attachments' field."""
+    files = [f for f in request.files.getlist("attachments") if f and f.filename]
+    if len(files) > MAX_FILES:
+        return [], f"You can attach up to {MAX_FILES} files at a time."
+    for f in files:
+        if _extension(f.filename) not in FILE_KINDS:
+            return [], f"That file type is not allowed: {f.filename}"
+    return files, None
+
+
+def save_uploads(conn, files, agent_id, lead_id=None, message_id=None):
+    os.makedirs(UPLOAD_FOLDER, exist_ok=True)
+    for f in files:
+        ext = _extension(f.filename)
+        stored = f"{secrets.token_hex(16)}.{ext}"
+        f.save(os.path.join(UPLOAD_FOLDER, stored))
+        original = f.filename.replace("\\", "/").split("/")[-1][-120:]
+        conn.execute(
+            """
+            INSERT INTO attachments
+                (agent_id, lead_id, message_id, stored_name, original_name, kind)
+            VALUES (?, ?, ?, ?, ?, ?)
+            """,
+            (agent_id, lead_id, message_id, stored, original, FILE_KINDS[ext]),
+        )
+
+
+def grouped_attachments(conn, column, agent_id=None):
+    """{lead_id or message_id: [attachments]}. column is fixed by the caller."""
+    sql = f"SELECT id, {column} AS owner, original_name, kind FROM attachments WHERE {column} IS NOT NULL"
+    params = ()
+    if agent_id is not None:
+        sql += " AND agent_id = ?"
+        params = (agent_id,)
+    grouped = {}
+    for row in conn.execute(sql + " ORDER BY id", params).fetchall():
+        grouped.setdefault(row["owner"], []).append({
+            "id": row["id"],
+            "name": row["original_name"],
+            "kind": row["kind"],
+            "url": f"/attachments/{row['id']}",
+        })
+    return grouped
 
 
 def get_db():
@@ -143,6 +210,19 @@ def init_db():
         )
     """)
 
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS attachments (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            agent_id INTEGER NOT NULL,
+            lead_id INTEGER,
+            message_id INTEGER,
+            stored_name TEXT NOT NULL,
+            original_name TEXT NOT NULL,
+            kind TEXT NOT NULL,
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        )
+    """)
+
     # Migrate agents
     agent_columns = [
         ("phone", "TEXT"),
@@ -237,6 +317,7 @@ def create_default_admin():
 
 app = Flask(__name__)
 app.config["SECRET_KEY"] = os.environ.get("SECRET_KEY", "dev-secret-key-change-this")
+app.config["MAX_CONTENT_LENGTH"] = MAX_UPLOAD_MB * 1024 * 1024
 init_db()
 purge_expired_nins()
 create_default_agent()
@@ -355,7 +436,7 @@ PROJECTS = [
     {'id':'jecyani-properties','title':'Jecyani Properties','category':'Real Estate','url':'https://jecyaniproperties.com/','live':True,'description':'A modern real estate platform showcasing properties with a sleek, trust-driven interface. Built for speed and conversion.','image':'jacyani.webp','technologies':['Flask','Tailwind CSS','JavaScript','PostgreSQL'],'challenge':'The client needed a digital presence that reflected their premium property portfolio while being easy to manage.','solution':'We built a custom CMS with property listings, advanced search, and a streamlined contact system.'},
     {'id':'crownbee-global','title':'Crownbee Global Services','category':'Real Estate','url':'https://crownbeeglobalservices.com/','live':True,'description':'A corporate website for international real estate services, emphasizing trust and global reach.','image':'crownbee.webp','technologies':['React','Node.js','MongoDB','AWS'],'challenge':'Showcasing a diverse portfolio across multiple countries with a unified brand voice.','solution':'A multi-language site with dynamic content blocks and a powerful backend.'},
     {'id':'verrazzano','title':'Verrazzano','category':'Furniture','url':None,'live':False,'description':'A high-end furniture brand concept. This case study explores e-commerce and immersive product presentation.','image':'image.WebP','technologies':['Next.js','Three.js','Stripe','GraphQL'],'challenge':'Creating a digital showroom that feels as luxurious as the physical products.','solution':'A 3D product viewer with AR preview, integrated with a headless CMS for inventory.'},
-    {'id':'michie-plus','title':'Michie Plus','category':'E-commerce','url':'https://michieplus.com.ng/','live':False,'description':'A full-featured e-commerce platform for fashion and lifestyle. Currently a case study of scalable architecture.','image':'michieplus.webp','technologies':['Vue.js','Django','PostgreSQL','Redis','Celery'],'challenge':'Handling high traffic during flash sales with a seamless checkout experience.','solution':'Microservices architecture with a message queue for order processing, and a responsive Vue storefront.'},
+    {'id':'michie-plus','title':'Michie Plus','category':'E-commerce','url':'https://michieplus.com.ng/','live':True,'description':'A full-featured e-commerce platform for fashion and lifestyle. Currently a case study of scalable architecture.','image':'michieplus.webp','technologies':['Vue.js','Django','PostgreSQL','Redis','Celery'],'challenge':'Handling high traffic during flash sales with a seamless checkout experience.','solution':'Microservices architecture with a message queue for order processing, and a responsive Vue storefront.'},
     {'id':'becca-treats','title':'Becca Treats','category':'Food & Treats','url':None,'live':False,'description':'A delightful brand for homemade treats. This case study focuses on brand storytelling and online ordering.','image':'image.WebP','technologies':['WordPress','WooCommerce','Custom Theme','SEO'],'challenge':'Translating the warmth of a local bakery into a digital experience.','solution':'A custom WordPress theme with a focus on visuals and a simple ordering flow.'},
 ]
 
@@ -374,7 +455,7 @@ PROD_HOST = urlparse(SITE['url']).netloc
 # Pages that must never appear in search results.
 PRIVATE_PREFIXES = (
     '/admin', '/agent-dashboard', '/agent-login', '/agent-register',
-    '/agent-pending', '/agent-logout', '/agent/', '/agent-chat',
+    '/agent-pending', '/agent-logout', '/agent/', '/agent-chat', '/attachments',
 )
 
 # Pixel sizes of the portfolio images (prevents layout shift -> better CLS).
@@ -1018,10 +1099,13 @@ def agent_dashboard():
         (session["agent_id"],),
     ).fetchone()[0]
 
+    lead_files = grouped_attachments(conn, "lead_id", session["agent_id"])
+
     conn.close()
 
     return render_template(
         "agent-dashboard.html",
+        lead_files=lead_files,
         unread=unread,
         agent_name=session.get("agent_name"),
         agent_email=session.get("agent_email"),
@@ -1042,8 +1126,13 @@ def agent_add_lead():
             flash("Budget must be a number.", "error")
             return redirect(url_for("agent_dashboard"))
 
+    files, error = get_uploads()
+    if error:
+        flash(error, "error")
+        return redirect(url_for("agent_dashboard"))
+
     conn = get_db()
-    conn.execute(
+    cursor = conn.execute(
         """
         INSERT INTO leads (agent_id, name, email, phone, company, service, notes, budget)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?)
@@ -1059,6 +1148,7 @@ def agent_add_lead():
             budget,
         ),
     )
+    save_uploads(conn, files, session["agent_id"], lead_id=cursor.lastrowid)
     conn.commit()
     conn.close()
     flash("Lead submitted for admin review.", "success")
@@ -1333,10 +1423,13 @@ def admin_dashboard():
         ).fetchone()[0],
     }
 
+    lead_files = grouped_attachments(conn, "lead_id")
+
     conn.close()
 
     return render_template(
-        "admin.html", agents=agents, leads=leads, stats=stats
+        "admin.html", agents=agents, leads=leads, stats=stats,
+        lead_files=lead_files,
     )
 
 
@@ -1390,10 +1483,13 @@ def admin_view_agent(agent_id):
         (agent_id,),
     ).fetchone()[0]
 
+    lead_files = grouped_attachments(conn, "lead_id", agent_id)
+
     conn.close()
 
     return render_template(
         "admin-agent-detail.html",
+        lead_files=lead_files,
         agent=agent, leads=leads, stats=stats, unread=unread,
     )
 
@@ -1444,6 +1540,15 @@ def admin_reject_agent(agent_id):
 def admin_delete_agent(agent_id):
     conn = get_db()
     conn.execute("DELETE FROM leads WHERE agent_id = ?", (agent_id,))
+    stored = conn.execute(
+        "SELECT stored_name FROM attachments WHERE agent_id = ?", (agent_id,)
+    ).fetchall()
+    for row in stored:
+        try:
+            os.remove(os.path.join(UPLOAD_FOLDER, row["stored_name"]))
+        except OSError:
+            pass
+    conn.execute("DELETE FROM attachments WHERE agent_id = ?", (agent_id,))
     conn.execute("DELETE FROM messages WHERE agent_id = ?", (agent_id,))
     conn.execute("DELETE FROM agents WHERE id = ?", (agent_id,))
     conn.commit()
@@ -1461,17 +1566,22 @@ MAX_MESSAGE_LENGTH = 2000
 
 def _save_message(agent_id, sender):
     body = request.form.get("body", "").strip()
-    if not body:
-        flash("Type a message first.", "error")
+    files, error = get_uploads()
+    if error:
+        flash(error, "error")
+        return
+    if not body and not files:
+        flash("Type a message or attach a file.", "error")
         return
     if len(body) > MAX_MESSAGE_LENGTH:
         flash(f"Message is too long (max {MAX_MESSAGE_LENGTH} characters).", "error")
         return
     conn = get_db()
-    conn.execute(
+    cursor = conn.execute(
         "INSERT INTO messages (agent_id, sender, body) VALUES (?, ?, ?)",
         (agent_id, sender, body),
     )
+    save_uploads(conn, files, agent_id, message_id=cursor.lastrowid)
     conn.commit()
     conn.close()
 
@@ -1493,8 +1603,9 @@ def _read_messages(agent_id, viewer, after_id=0):
             (agent_id, viewer, rows[-1]["id"]),
         )
         conn.commit()
+    files = grouped_attachments(conn, "message_id", agent_id)
     conn.close()
-    return [dict(r) for r in rows]
+    return [dict(r, attachments=files.get(r["id"], [])) for r in rows]
 
 
 @app.route('/agent-chat', methods=['GET', 'POST'])
@@ -1553,6 +1664,39 @@ def admin_chat(agent_id):
 def admin_chat_messages(agent_id):
     after = request.args.get("after", 0, type=int)
     return jsonify(_read_messages(agent_id, "admin", after))
+
+
+@app.route('/attachments/<int:attachment_id>')
+def view_attachment(attachment_id):
+    conn = get_db()
+    item = conn.execute(
+        "SELECT * FROM attachments WHERE id = ?", (attachment_id,)
+    ).fetchone()
+    allowed = bool(session.get("admin_logged_in"))
+    if item and not allowed and session.get("agent_id") == item["agent_id"]:
+        agent = conn.execute(
+            "SELECT is_approved FROM agents WHERE id = ?", (item["agent_id"],)
+        ).fetchone()
+        allowed = bool(agent) and agent["is_approved"] == 1
+    conn.close()
+
+    if not item or not allowed:
+        abort(404)
+
+    # Images, videos and PDFs open in the browser; other files download
+    inline = item["kind"] != "file" or item["stored_name"].endswith(".pdf")
+    response = send_from_directory(
+        UPLOAD_FOLDER, item["stored_name"],
+        as_attachment=not inline, download_name=item["original_name"],
+    )
+    response.headers["Cache-Control"] = "private, no-store"
+    return response
+
+
+@app.errorhandler(413)
+def upload_too_large(_err):
+    flash(f"Upload is too large. The limit is {MAX_UPLOAD_MB} MB in total.", "error")
+    return redirect(request.path if request.path != "/agent/lead/new" else url_for("agent_dashboard"))
 
 
 # ============================================================
