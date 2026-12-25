@@ -15,7 +15,10 @@
                 <h1>Welcome, {{ agent_name }}</h1>
                 <p class="lead">Submit leads, track progress and see your commission.</p>
             </div>
-            <a href="{{ url_for('agent_logout') }}" class="btn btn-ghost">Logout</a>
+            <div style="display:flex;gap:10px;flex-wrap:wrap;">
+                <a href="{{ url_for('agent_chat') }}" class="btn {% if unread %}btn-primary{% else %}btn-ghost{% endif %}">Chat with Admin{% if unread %} ({{ unread }} new){% endif %}</a>
+                <a href="{{ url_for('agent_logout') }}" class="btn btn-ghost">Logout</a>
+            </div>
         </div>
 
 

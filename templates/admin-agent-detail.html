@@ -16,6 +16,7 @@
             </div>
             <div style="display:flex;gap:10px;flex-wrap:wrap;">
                 <a href="{{ url_for('admin_dashboard') }}" class="btn btn-ghost">← Back</a>
+                <a href="{{ url_for('admin_chat', agent_id=agent.id) }}" class="btn btn-ghost">Chat{% if unread %} ({{ unread }} new){% endif %}</a>
                 <a href="{{ url_for('admin_logout') }}" class="btn btn-ghost">Logout</a>
             </div>
         </div>
@@ -42,7 +43,18 @@
                 <div class="detail-item"><span class="detail-label">FULL NAME</span><span class="detail-value">{{ agent.name }}</span></div>
                 <div class="detail-item"><span class="detail-label">EMAIL</span><span class="detail-value">{{ agent.email }}</span></div>
                 <div class="detail-item"><span class="detail-label">PHONE</span><span class="detail-value">{{ agent.phone or '—' }}</span></div>
-                <div class="detail-item"><span class="detail-label">NIN</span><span class="detail-value">{{ agent.nin or '—' }}</span></div>
+                <div class="detail-item"><span class="detail-label">NIN</span><span class="detail-value">
+                    {% if agent.nin %}
+                        {{ agent.nin }}
+                        {% if agent.nin_minutes_left is not none %}
+                            <br><small style="color:var(--ink-faint);">Deletes in {{ [agent.nin_minutes_left, 0]|max // 60 }}h {{ [agent.nin_minutes_left, 0]|max % 60 }}m</small>
+                        {% endif %}
+                    {% elif agent.nin_hash %}
+                        <span style="color:var(--ink-faint);">Cleared (24 hours after first view)</span>
+                    {% else %}
+                        —
+                    {% endif %}
+                </span></div>
                 <div class="detail-item"><span class="detail-label">DATE OF BIRTH</span><span class="detail-value">{{ agent.date_of_birth or '—' }}</span></div>
                 <div class="detail-item"><span class="detail-label">STATE</span><span class="detail-value">{{ agent.state or '—' }}</span></div>
                 <div class="detail-item"><span class="detail-label">OCCUPATION</span><span class="detail-value">{{ agent.occupation or '—' }}</span></div>

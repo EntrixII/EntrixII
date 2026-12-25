@@ -1,0 +1,103 @@
+{% extends 'base.html' %}
+
+{% block title %}{{ title }} | Entrix II{% endblock %}
+{% block description %}Private Entrix II chat.{% endblock %}
+
+{% block content %}
+
+<section class="agent-dashboard">
+    <div class="dashboard-shell" style="max-width:760px;">
+
+        <div class="dashboard-top">
+            <div>
+                <p class="eyebrow">ENTRIX II / CHAT</p>
+                <h1>{{ title }}</h1>
+            </div>
+            <a href="{{ back_url }}" class="btn btn-ghost">← Back</a>
+        </div>
+
+        {% with messages = get_flashed_messages(with_categories=true) %}
+            {% for category, message in messages %}
+                <div class="flash-message">{{ message }}</div>
+            {% endfor %}
+        {% endwith %}
+
+        <div class="dashboard-section">
+            <div id="chat-box" class="chat-box" aria-live="polite">
+                <p id="chat-empty" class="chat-empty" {% if chat_messages %}hidden{% endif %}>No messages yet. Say hello.</p>
+                {% for m in chat_messages %}
+                    <div class="chat-msg {% if m.sender == viewer %}mine{% endif %}" data-id="{{ m.id }}">
+                        <div class="chat-body">{{ m.body }}</div>
+                        <small>{{ 'You' if m.sender == viewer else m.sender|capitalize }} · {{ m.sent_at }}</small>
+                    </div>
+                {% endfor %}
+            </div>
+
+            <form method="POST" class="chat-form">
+                <textarea name="body" rows="2" maxlength="{{ max_length }}" required
+                          placeholder="Type a message…" aria-label="Message"></textarea>
+                <button type="submit" class="btn btn-primary">Send</button>
+            </form>
+        </div>
+
+    </div>
+</section>
+
+<style>
+    .chat-box{ height:420px; overflow-y:auto; display:flex; flex-direction:column; gap:10px; padding:4px; }
+    .chat-empty{ color:var(--ink-faint); margin:auto; }
+    .chat-msg{ align-self:flex-start; max-width:80%; padding:10px 14px; border:1px solid var(--line); border-radius:var(--radius); background:var(--panel); }
+    .chat-msg.mine{ align-self:flex-end; background:var(--blue-dim); }
+    .chat-body{ white-space:pre-wrap; overflow-wrap:anywhere; color:var(--ink); }
+    .chat-msg small{ color:var(--ink-dim); font-size:11px; }
+    .chat-form{ display:flex; gap:10px; margin-top:16px; align-items:flex-end; }
+    .chat-form textarea{ flex:1; background:var(--panel); border:1px solid var(--line); border-radius:var(--radius); padding:10px 14px; color:var(--ink); font-family:'Inter',sans-serif; resize:vertical; }
+</style>
+
+<script>
+(function () {
+    var box = document.getElementById('chat-box');
+    var empty = document.getElementById('chat-empty');
+    var viewer = {{ viewer|tojson }};
+    var pollUrl = {{ poll_url|tojson }};
+    var items = box.querySelectorAll('.chat-msg');
+    var lastId = items.length ? Number(items[items.length - 1].dataset.id) : 0;
+    var busy = false;
+    box.scrollTop = box.scrollHeight;
+
+    // Check for new messages every 5 seconds
+    setInterval(function () {
+        if (busy || document.hidden) return;
+        busy = true;
+        fetch(pollUrl + '?after=' + lastId)
+            .then(function (r) {
+                if (!r.ok || r.redirected) throw new Error('not signed in');
+                return r.json();
+            })
+            .then(function (list) {
+                list.forEach(function (m) {
+                    var wrap = document.createElement('div');
+                    wrap.className = 'chat-msg' + (m.sender === viewer ? ' mine' : '');
+                    var body = document.createElement('div');
+                    body.className = 'chat-body';
+                    body.textContent = m.body;
+                    var meta = document.createElement('small');
+                    var who = m.sender === viewer ? 'You' : m.sender.charAt(0).toUpperCase() + m.sender.slice(1);
+                    meta.textContent = who + ' · ' + m.sent_at;
+                    wrap.appendChild(body);
+                    wrap.appendChild(meta);
+                    box.appendChild(wrap);
+                    lastId = m.id;
+                });
+                if (list.length) {
+                    empty.hidden = true;
+                    box.scrollTop = box.scrollHeight;
+                }
+            })
+            .catch(function () {})
+            .then(function () { busy = false; });
+    }, 5000);
+})();
+</script>
+
+{% endblock %}

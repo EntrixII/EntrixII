@@ -1,8 +1,10 @@
 from flask import (
     Flask, render_template, request, redirect, url_for,
-    flash, send_from_directory, abort, session
+    flash, send_from_directory, abort, session, jsonify
 )
 import sqlite3
+import hashlib
+import hmac
 from functools import wraps
 from werkzeug.security import generate_password_hash, check_password_hash
 import os
@@ -32,7 +34,45 @@ DATABASE = os.path.join(
 def get_db():
     conn = sqlite3.connect(DATABASE)
     conn.row_factory = sqlite3.Row
+    # Overwrite deleted data on disk (so expired NINs can't be recovered)
+    conn.execute("PRAGMA secure_delete = ON")
     return conn
+
+
+# ============================================================
+# NIN EXPIRY
+# ============================================================
+
+NIN_LIFETIME_HOURS = 24
+
+
+def hash_nin(nin):
+    """One-way fingerprint, kept so a NIN can't be registered twice after it expires."""
+    key = os.environ.get("SECRET_KEY", "dev-secret-key-change-this")
+    return hmac.new(key.encode(), nin.encode(), hashlib.sha256).hexdigest()
+
+
+def purge_expired_nins():
+    """Delete NINs that an admin first viewed over NIN_LIFETIME_HOURS ago.
+
+    Only the NIN is cleared. The agent account is never touched.
+    """
+    conn = get_db()
+    rows = conn.execute(
+        """
+        SELECT id, nin, nin_hash FROM agents
+        WHERE nin IS NOT NULL AND nin_viewed_at <= datetime('now', ?)
+        """,
+        (f"-{NIN_LIFETIME_HOURS} hours",),
+    ).fetchall()
+    for row in rows:
+        fingerprint = row["nin_hash"] or (hash_nin(row["nin"]) if row["nin"] else None)
+        conn.execute(
+            "UPDATE agents SET nin = NULL, nin_hash = ? WHERE id = ?",
+            (fingerprint, row["id"]),
+        )
+    conn.commit()
+    conn.close()
 
 
 def init_db():
@@ -90,10 +130,25 @@ def init_db():
         )
     """)
 
+    # Agent <-> admin chat. sender is 'agent' or 'admin'.
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS messages (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            agent_id INTEGER NOT NULL,
+            sender TEXT NOT NULL,
+            body TEXT NOT NULL,
+            is_read INTEGER NOT NULL DEFAULT 0,
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            FOREIGN KEY (agent_id) REFERENCES agents(id)
+        )
+    """)
+
     # Migrate agents
     agent_columns = [
         ("phone", "TEXT"),
         ("nin", "TEXT"),
+        ("nin_hash", "TEXT"),
+        ("nin_viewed_at", "TIMESTAMP"),
         ("date_of_birth", "TEXT"),
         ("state", "TEXT"),
         ("address", "TEXT"),
@@ -183,6 +238,7 @@ def create_default_admin():
 app = Flask(__name__)
 app.config["SECRET_KEY"] = os.environ.get("SECRET_KEY", "dev-secret-key-change-this")
 init_db()
+purge_expired_nins()
 create_default_agent()
 create_default_admin()
 
@@ -299,7 +355,7 @@ PROJECTS = [
     {'id':'jecyani-properties','title':'Jecyani Properties','category':'Real Estate','url':'https://jecyaniproperties.com/','live':True,'description':'A modern real estate platform showcasing properties with a sleek, trust-driven interface. Built for speed and conversion.','image':'jacyani.webp','technologies':['Flask','Tailwind CSS','JavaScript','PostgreSQL'],'challenge':'The client needed a digital presence that reflected their premium property portfolio while being easy to manage.','solution':'We built a custom CMS with property listings, advanced search, and a streamlined contact system.'},
     {'id':'crownbee-global','title':'Crownbee Global Services','category':'Real Estate','url':'https://crownbeeglobalservices.com/','live':True,'description':'A corporate website for international real estate services, emphasizing trust and global reach.','image':'crownbee.webp','technologies':['React','Node.js','MongoDB','AWS'],'challenge':'Showcasing a diverse portfolio across multiple countries with a unified brand voice.','solution':'A multi-language site with dynamic content blocks and a powerful backend.'},
     {'id':'verrazzano','title':'Verrazzano','category':'Furniture','url':None,'live':False,'description':'A high-end furniture brand concept. This case study explores e-commerce and immersive product presentation.','image':'image.WebP','technologies':['Next.js','Three.js','Stripe','GraphQL'],'challenge':'Creating a digital showroom that feels as luxurious as the physical products.','solution':'A 3D product viewer with AR preview, integrated with a headless CMS for inventory.'},
-    {'id':'michie-plus','title':'Michie Plus','category':'E-commerce','url':'https://michieplus.com.ng/','live':True,'description':'A full-featured e-commerce platform for fashion and lifestyle. Currently a case study of scalable architecture.','image':'michieplus.webp','technologies':['Vue.js','Django','PostgreSQL','Redis','Celery'],'challenge':'Handling high traffic during flash sales with a seamless checkout experience.','solution':'Microservices architecture with a message queue for order processing, and a responsive Vue storefront.'},
+    {'id':'michie-plus','title':'Michie Plus','category':'E-commerce','url':'https://michieplus.com.ng/','live':False,'description':'A full-featured e-commerce platform for fashion and lifestyle. Currently a case study of scalable architecture.','image':'michieplus.webp','technologies':['Vue.js','Django','PostgreSQL','Redis','Celery'],'challenge':'Handling high traffic during flash sales with a seamless checkout experience.','solution':'Microservices architecture with a message queue for order processing, and a responsive Vue storefront.'},
     {'id':'becca-treats','title':'Becca Treats','category':'Food & Treats','url':None,'live':False,'description':'A delightful brand for homemade treats. This case study focuses on brand storytelling and online ordering.','image':'image.WebP','technologies':['WordPress','WooCommerce','Custom Theme','SEO'],'challenge':'Translating the warmth of a local bakery into a digital experience.','solution':'A custom WordPress theme with a focus on visuals and a simple ordering flow.'},
 ]
 
@@ -318,7 +374,7 @@ PROD_HOST = urlparse(SITE['url']).netloc
 # Pages that must never appear in search results.
 PRIVATE_PREFIXES = (
     '/admin', '/agent-dashboard', '/agent-login', '/agent-register',
-    '/agent-pending', '/agent-logout', '/agent/',
+    '/agent-pending', '/agent-logout', '/agent/', '/agent-chat',
 )
 
 # Pixel sizes of the portfolio images (prevents layout shift -> better CLS).
@@ -620,6 +676,12 @@ def static_cache_busting():
 
 
 @app.before_request
+def expire_nins():
+    if not request.path.startswith('/static/'):
+        purge_expired_nins()
+
+
+@app.before_request
 def enforce_canonical_url():
     """One URL per page: no www, no trailing slash, https (only when the proxy says it is http)."""
     if request.method not in ('GET', 'HEAD'):
@@ -868,7 +930,10 @@ def agent_register():
             flash("An account with that email already exists.", "error")
             return render_template("agent-register.html")
 
-        if conn.execute("SELECT id FROM agents WHERE nin = ?", (nin,)).fetchone():
+        if conn.execute(
+            "SELECT id FROM agents WHERE nin = ? OR nin_hash = ?",
+            (nin, hash_nin(nin)),
+        ).fetchone():
             conn.close()
             flash("That NIN is already registered.", "error")
             return render_template("agent-register.html")
@@ -876,14 +941,14 @@ def agent_register():
         conn.execute(
             """
             INSERT INTO agents (
-                name, email, phone, nin, date_of_birth, state, address,
+                name, email, phone, nin, nin_hash, date_of_birth, state, address,
                 occupation, motivation, heard_from,
                 bank_name, account_number, account_name,
                 password_hash, is_approved
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)
             """,
             (
-                name, email, phone, nin, dob, state, address,
+                name, email, phone, nin, hash_nin(nin), dob, state, address,
                 occupation, motivation, heard_from,
                 bank_name, account_number, account_name,
                 generate_password_hash(password),
@@ -948,10 +1013,16 @@ def agent_dashboard():
         ),
     }
 
+    unread = conn.execute(
+        "SELECT COUNT(*) FROM messages WHERE agent_id = ? AND sender = 'admin' AND is_read = 0",
+        (session["agent_id"],),
+    ).fetchone()[0]
+
     conn.close()
 
     return render_template(
         "agent-dashboard.html",
+        unread=unread,
         agent_name=session.get("agent_name"),
         agent_email=session.get("agent_email"),
         leads=leads,
@@ -1219,7 +1290,9 @@ def admin_dashboard():
 
     agents = conn.execute("""
         SELECT a.*,
-            (SELECT COUNT(*) FROM leads WHERE agent_id = a.id) AS lead_count
+            (SELECT COUNT(*) FROM leads WHERE agent_id = a.id) AS lead_count,
+            (SELECT COUNT(*) FROM messages
+              WHERE agent_id = a.id AND sender = 'agent' AND is_read = 0) AS unread_count
         FROM agents a
         ORDER BY a.created_at DESC
     """).fetchall()
@@ -1272,8 +1345,24 @@ def admin_dashboard():
 def admin_view_agent(agent_id):
     conn = get_db()
 
+    # The countdown starts the first time an admin views the NIN
+    conn.execute(
+        """
+        UPDATE agents SET nin_viewed_at = CURRENT_TIMESTAMP
+        WHERE id = ? AND nin IS NOT NULL AND nin_viewed_at IS NULL
+        """,
+        (agent_id,),
+    )
+    conn.commit()
+
     agent = conn.execute(
-        "SELECT * FROM agents WHERE id = ?", (agent_id,)
+        """
+        SELECT *,
+            CAST((julianday(nin_viewed_at, ?) - julianday('now')) * 1440 AS INTEGER)
+                AS nin_minutes_left
+        FROM agents WHERE id = ?
+        """,
+        (f"+{NIN_LIFETIME_HOURS} hours", agent_id),
     ).fetchone()
 
     if not agent:
@@ -1296,11 +1385,16 @@ def admin_view_agent(agent_id):
         "completed": sum(1 for l in leads if l["status"] == "paid_confirmed"),
     }
 
+    unread = conn.execute(
+        "SELECT COUNT(*) FROM messages WHERE agent_id = ? AND sender = 'agent' AND is_read = 0",
+        (agent_id,),
+    ).fetchone()[0]
+
     conn.close()
 
     return render_template(
         "admin-agent-detail.html",
-        agent=agent, leads=leads, stats=stats,
+        agent=agent, leads=leads, stats=stats, unread=unread,
     )
 
 
@@ -1350,11 +1444,115 @@ def admin_reject_agent(agent_id):
 def admin_delete_agent(agent_id):
     conn = get_db()
     conn.execute("DELETE FROM leads WHERE agent_id = ?", (agent_id,))
+    conn.execute("DELETE FROM messages WHERE agent_id = ?", (agent_id,))
     conn.execute("DELETE FROM agents WHERE id = ?", (agent_id,))
     conn.commit()
     conn.close()
     flash("Agent and their leads deleted.", "success")
     return redirect(url_for("admin_dashboard"))
+
+
+# ============================================================
+# AGENT <-> ADMIN CHAT
+# ============================================================
+
+MAX_MESSAGE_LENGTH = 2000
+
+
+def _save_message(agent_id, sender):
+    body = request.form.get("body", "").strip()
+    if not body:
+        flash("Type a message first.", "error")
+        return
+    if len(body) > MAX_MESSAGE_LENGTH:
+        flash(f"Message is too long (max {MAX_MESSAGE_LENGTH} characters).", "error")
+        return
+    conn = get_db()
+    conn.execute(
+        "INSERT INTO messages (agent_id, sender, body) VALUES (?, ?, ?)",
+        (agent_id, sender, body),
+    )
+    conn.commit()
+    conn.close()
+
+
+def _read_messages(agent_id, viewer, after_id=0):
+    """Return messages newer than after_id and mark the other side's as read."""
+    conn = get_db()
+    rows = conn.execute(
+        """
+        SELECT id, sender, body,
+               strftime('%d/%m/%Y %H:%M', created_at, '+1 hour') AS sent_at
+        FROM messages WHERE agent_id = ? AND id > ? ORDER BY id
+        """,
+        (agent_id, after_id),
+    ).fetchall()
+    if rows:
+        conn.execute(
+            "UPDATE messages SET is_read = 1 WHERE agent_id = ? AND sender != ? AND id <= ?",
+            (agent_id, viewer, rows[-1]["id"]),
+        )
+        conn.commit()
+    conn.close()
+    return [dict(r) for r in rows]
+
+
+@app.route('/agent-chat', methods=['GET', 'POST'])
+@agent_required
+def agent_chat():
+    if request.method == "POST":
+        _save_message(session["agent_id"], "agent")
+        return redirect(url_for("agent_chat"))
+
+    return render_template(
+        "chat.html",
+        viewer="agent",
+        title="Chat with Admin",
+        chat_messages=_read_messages(session["agent_id"], "agent"),
+        back_url=url_for("agent_dashboard"),
+        poll_url=url_for("agent_chat_messages"),
+        max_length=MAX_MESSAGE_LENGTH,
+    )
+
+
+@app.route('/agent-chat/messages')
+@agent_required
+def agent_chat_messages():
+    after = request.args.get("after", 0, type=int)
+    return jsonify(_read_messages(session["agent_id"], "agent", after))
+
+
+@app.route('/admin/agent/<int:agent_id>/chat', methods=['GET', 'POST'])
+@admin_required
+def admin_chat(agent_id):
+    conn = get_db()
+    agent = conn.execute("SELECT name FROM agents WHERE id = ?", (agent_id,)).fetchone()
+    conn.close()
+
+    if not agent:
+        flash("Agent not found.", "error")
+        return redirect(url_for("admin_dashboard"))
+
+    if request.method == "POST":
+        _save_message(agent_id, "admin")
+        return redirect(url_for("admin_chat", agent_id=agent_id))
+
+    return render_template(
+        "chat.html",
+        viewer="admin",
+        title=f"Chat with {agent['name']}",
+        chat_messages=_read_messages(agent_id, "admin"),
+        back_url=url_for("admin_dashboard"),
+        poll_url=url_for("admin_chat_messages", agent_id=agent_id),
+        max_length=MAX_MESSAGE_LENGTH,
+    )
+
+
+@app.route('/admin/agent/<int:agent_id>/chat/messages')
+@admin_required
+def admin_chat_messages(agent_id):
+    after = request.args.get("after", 0, type=int)
+    return jsonify(_read_messages(agent_id, "admin", after))
 
 
 # ============================================================
